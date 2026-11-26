@@ -260,6 +260,9 @@ export const server = config({
     my_room: defineRoom(MyRoom).
       filterBy(["progress"]).
       sortBy({ clients: -1 }),
+
+    // Compatibility with the browser demo's current room name.
+    my_room_2: defineRoom(MyRoom),
   },
 
   routes: createRouter({

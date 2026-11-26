@@ -13,6 +13,8 @@ export const server = defineServer({
 
   rooms: {
     my_room: defineRoom(MyRoom),
+    // The browser demo currently joins this room name; keep the Vite entry aligned.
+    my_room_2: defineRoom(MyRoom),
   },
 
   express: (app) => {

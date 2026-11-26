@@ -12,6 +12,24 @@ import { TrackUserSessionsPlugin } from "colyseus/plugins/track-user-sessions";
 
 const VERSION = 5;
 
+export interface SpawnPoint {
+  x: number;
+  y: number;
+}
+
+/**
+ * Designer-authored spawn positions, in join order. These are fixed map
+ * coordinates—not values derived from the map dimensions or a random roll.
+ */
+export const SPAWN_POINTS: readonly SpawnPoint[] = Object.freeze([
+  Object.freeze({ x: 120, y: 80 }),
+  Object.freeze({ x: 340, y: 220 }),
+  Object.freeze({ x: 560, y: 300 }),
+]);
+
+export const MAP_WIDTH = 800;
+export const MAP_HEIGHT = 600;
+
 export const Player = schema({
   x: t.number(),
   y: t.number(),
@@ -73,6 +91,10 @@ type Input = SchemaType<typeof Input>;
 export class MyRoom extends Room<{ state: MyRoomState, client: MyClient, input: Input }> {
   state = new MyRoomState();
 
+  /** Exposed for tests/tooling that need the same ordered point list as the room. */
+  public readonly spawnPoints: readonly SpawnPoint[] = SPAWN_POINTS;
+  public readonly seatPoints: readonly SpawnPoint[] = SPAWN_POINTS;
+
   // Database-driven plugins — one instance per room. The framework
   // walks this record at __init, computes the lifecycle/message layout
   // ONCE per Room class (cached on the constructor), and installs hook
@@ -114,7 +136,10 @@ export class MyRoom extends Room<{ state: MyRoomState, client: MyClient, input: 
       y: z.number(),
       z: z.number().optional()
     }), (client, message) => {
-      const player = this.state.players.get(client.sessionId)!;
+      const player = this.state.players.get(client.sessionId);
+      // A client can be connected without a player when all fixed spawn
+      // points are occupied. Such clients have no circle to move.
+      if (!player) return;
       player.x = message.x;
       player.y = message.y;
       console.log("MOVE", { sessionId: client.sessionId, VERSION });
@@ -134,14 +159,15 @@ export class MyRoom extends Room<{ state: MyRoomState, client: MyClient, input: 
     this.seatReservationTimeout = 31;
 
     // map dimensions
-    this.state.mapWidth = 800;
-    this.state.mapHeight = 600;
+    this.state.mapWidth = MAP_WIDTH;
+    this.state.mapHeight = MAP_HEIGHT;
 
     this.onMessage("__move", (client, message) => {})
     this.onMessage("__dummy", (client, message) => { })
 
     this.onMessage("move_with_validation", z.object({ x: z.number(), y: z.number() }), (client, message) => {
-      const player = this.state.players.get(client.sessionId)!;
+      const player = this.state.players.get(client.sessionId);
+      if (!player) return;
       player.x = message.x;
       player.y = message.y;
     });
@@ -149,12 +175,62 @@ export class MyRoom extends Room<{ state: MyRoomState, client: MyClient, input: 
     this.setSimulationInterval(() => this.update());
   }
 
+  /**
+   * A point is occupied when a player's authoritative room coordinates match
+   * it. Consequently, deleting a player on leave releases the point, and moving
+   * away from a spawn point releases it for the next join without requiring a
+   * second seat ledger.
+   */
+  isSpawnPointOccupied(index: number): boolean {
+    const point = SPAWN_POINTS[index];
+    if (!point) return false;
+
+    for (const player of this.state.players.values()) {
+      if (player.x === point.x && player.y === point.y) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  getNextSpawnIndex(): number {
+    return SPAWN_POINTS.findIndex((_, index) => !this.isSpawnPointOccupied(index));
+  }
+
+  getNextSpawnPoint(): SpawnPoint | undefined {
+    const index = this.getNextSpawnIndex();
+    return index === -1 ? undefined : SPAWN_POINTS[index];
+  }
+
+  /** Backwards/white-box-friendly aliases for the seat vocabulary. */
+  getFreeSeatIndex(): number {
+    return this.getNextSpawnIndex();
+  }
+
+  getAvailableSpawnPoint(): SpawnPoint | undefined {
+    return this.getNextSpawnPoint();
+  }
+
   onJoin(client: MyClient, options: any) {
+    const spawnPoint = this.getNextSpawnPoint();
+
+    // All three marked points are currently held. The client remains in the
+    // room, but no Player/canvas circle is created: there is no fourth point.
+    if (!spawnPoint) {
+      console.log("ON JOIN WITHOUT SPAWN POINT", { sessionId: client.sessionId, VERSION });
+      return;
+    }
+
     const player = new Player();
-    player.x = Math.random() * this.state.mapWidth;
-    player.y = Math.random() * this.state.mapHeight;
+    player.x = spawnPoint.x;
+    player.y = spawnPoint.y;
     this.state.players.set(client.sessionId, player);
-    console.log("ON JOIN", { VERSION });
+    console.log("ON JOIN", {
+      sessionId: client.sessionId,
+      x: player.x,
+      y: player.y,
+      VERSION,
+    });
   }
 
   public onReconnect(client: MyClient): void | Promise<any> {
